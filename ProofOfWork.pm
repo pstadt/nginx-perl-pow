@@ -1,5 +1,13 @@
 package ProofOfWork;
 
+# Copyright (c) 2026 Oliver Paukstadt
+#
+# This library is free software; you can redistribute it and/or modify
+# it under the same terms as Perl itself.
+#
+# Based on Plack::Middleware::ProofOfWork by Oliver Paukstadt,
+# licensed under the same terms as Perl itself.
+
 # =============================================================================
 # ProofOfWork.pm - nginx Perl module for Proof-of-Work bot protection
 #
