@@ -1,14 +1,14 @@
 # nginx-perl-pow
 
-Bot-Schutz für nginx über das `ngx_http_perl_module`, portiert von
+Bot protection for nginx using the `ngx_http_perl_module`, ported from
 [Plack::Middleware::ProofOfWork](https://metacpan.org/dist/Plack-Middleware-ProofOfWork).
 
-Bevor ein Browser Zugriff erhält, muss er per JavaScript ein SHA-256-Rätsel
-lösen (Proof of Work). Bekannte Bots (Suchmaschinen, CI-Systeme, Git-Clients
-usw.) werden über einen nginx `map`-Block per User-Agent oder URL-Muster
-ausgenommen.
+Before a browser is granted access, it must solve a SHA-256 puzzle via
+JavaScript (Proof of Work). Known bots (search engines, CI systems, Git
+clients, etc.) are exempted via an nginx `map` block by User-Agent or
+URL pattern.
 
-## Funktionsweise
+## How it works
 
 ```
 Request
@@ -16,68 +16,68 @@ Request
   ▼
 nginx map $http_user_agent → $pow_skip
   │
-  ├─ $pow_skip == 1  ─────────────────────► @backend (direkt)
+  ├─ $pow_skip == 1  ─────────────────────► @backend (direct)
   │
   └─ $pow_skip == 0
        │
        ▼
   location @pow_gate  →  ProofOfWork::handler (Perl)
        │
-       ├─ Cookie vorhanden + gültig? ──────► internal_redirect @backend
+       ├─ Cookie present + valid? ──────────► internal_redirect @backend
        │
-       └─ kein / ungültiges Cookie
+       └─ no / invalid cookie
             │
             ▼
-       Challenge-HTML + pow.js ausliefern (return OK)
+       Serve challenge HTML + pow.js (return OK)
             │
-            ▼  Browser löst SHA-256-Rätsel (~65k Versuche bei difficulty=4)
+            ▼  Browser solves SHA-256 puzzle (~65k attempts at difficulty=4)
             │
             ▼
-       Cookie setzen → Seite neu laden → Cookie gültig → @backend
+       Set cookie → reload page → cookie valid → @backend
 ```
 
-### Algorithmus (identisch mit der Plack-Middleware)
+### Algorithm (identical to the Plack middleware)
 
-1. **Source-Value** = `"<User-Agent>|<gerundeter Timestamp>|<Accept-Language>|<Host>"`
-   Der Timestamp wird auf das Cookie-Fenster (Standard: 5 Tage) gerundet,
-   damit die Challenge innerhalb der Gültigkeitsdauer stabil bleibt.
+1. **Source value** = `"<User-Agent>|<rounded timestamp>|<Accept-Language>|<Host>"`
+   The timestamp is rounded down to the cookie window (default: 5 days) so
+   the challenge stays stable within the cookie validity period.
 
 2. **Hash** = `sha256( source_value . ":" . nonce )`
 
-3. **Bedingung**: Hash beginnt mit `DIFFICULTY` führenden Hex-Nullen.
-   Fraktionale Difficulty (z.B. `4.5`) wird unterstützt.
+3. **Condition**: hash starts with `DIFFICULTY` leading hex zeros.
+   Fractional difficulty (e.g. `4.5`) is supported.
 
 4. **Cookie** = `Base64( nonce.toString() )`
 
-## Verzeichnisstruktur
+## File layout
 
 ```
 nginx-perl-pow/
 ├── nginx/
-│   └── nginx.conf       # nginx-Konfiguration mit map-Block und Location-Setup
+│   └── nginx.conf       # nginx config: map block and location setup
 └── perl/
-    └── ProofOfWork.pm   # Perl-Handler inkl. eingebetteter HTML/JS-Templates
+    └── ProofOfWork.pm   # Perl handler with embedded HTML/JS templates
 ```
 
-HTML und JS stammen unverändert aus dem Original-Paket
+HTML and JS are taken verbatim from the original package
 `Plack-Middleware-ProofOfWork-0.24` (`share/challenge.html`, `share/pow.js`).
 
-## Voraussetzungen
+## Requirements
 
-nginx muss mit `ngx_http_perl_module` gebaut worden sein:
+nginx must be built with `ngx_http_perl_module`:
 
 ```sh
-# Prüfen
+# Check
 nginx -V 2>&1 | grep -o 'http_perl_module'
 
 # Debian/Ubuntu
 apt install nginx-extras
 
-# Aus dem Quellcode
+# From source
 ./configure --with-http_perl_module ...
 ```
 
-Perl-Abhängigkeiten (`Digest::SHA` und `MIME::Base64` sind Core-Module):
+Perl dependencies (`Digest::SHA` and `MIME::Base64` are core modules):
 
 ```sh
 perl -e 'use Digest::SHA; use MIME::Base64; print "OK\n"'
@@ -86,52 +86,51 @@ perl -e 'use Digest::SHA; use MIME::Base64; print "OK\n"'
 ## Installation
 
 ```sh
-# 1. Perl-Modul
+# 1. Perl module
 cp perl/ProofOfWork.pm /etc/nginx/perl/
 
-# 2. nginx-Konfiguration anpassen (server_name, proxy_pass-Ziel)
-#    und einbinden
+# 2. Adjust nginx config (server_name, proxy_pass target) and deploy
 cp nginx/nginx.conf /etc/nginx/nginx.conf
 
-# 3. Syntax prüfen und neu laden
+# 3. Test and reload
 nginx -t && nginx -s reload
 ```
 
-## Konfiguration
+## Configuration
 
-Alle Einstellungen stehen am Anfang von `ProofOfWork.pm`:
+All settings are at the top of `ProofOfWork.pm`:
 
 ```perl
-our $DIFFICULTY      = 4;    # führende Hex-Nullen (Fraktionen möglich, z.B. 4.5)
+our $DIFFICULTY      = 4;    # leading hex zeros (fractions supported, e.g. 4.5)
 our $COOKIE_NAME     = 'pow';
-our $COOKIE_DURATION = 5;    # Tage
+our $COOKIE_DURATION = 5;    # days
 ```
 
-Optionaler Pfad zu einem externen HTML-Template (sonst wird das eingebettete
-Original verwendet):
+Optional path to an external HTML template (otherwise the embedded original
+is used):
 
 ```perl
 our $HTML_FILE = '/etc/nginx/pow/challenge.html';
 ```
 
-### Bot-/Client-Whitelist
+### Bot / client whitelist
 
-Die Whitelist wird ausschließlich in `nginx.conf` gepflegt — `ProofOfWork.pm`
-muss dafür nicht angefasst werden.
+The whitelist is maintained exclusively in `nginx.conf` — `ProofOfWork.pm`
+does not need to be touched for this.
 
-**User-Agent-basiert** (im `map`-Block):
+**User-Agent based** (in the `map` block):
 
 ```nginx
 map $http_user_agent $pow_skip {
     default          0;
     ~*Googlebot      1;
     ~*bingbot        1;
-    ~*^git/          1;   # Git-Clients
-    # ...weitere Einträge
+    ~*^git/          1;   # Git CLI
+    # ...add more as needed
 }
 ```
 
-**Pfad-basiert** (für Git Smart HTTP, unabhängig vom Client):
+**Path based** (for Git Smart HTTP, independent of the client):
 
 ```nginx
 location ~ ^/.+\.git/(info/refs|git-upload-pack|git-receive-pack)$ {
@@ -139,19 +138,20 @@ location ~ ^/.+\.git/(info/refs|git-upload-pack|git-receive-pack)$ {
 }
 ```
 
-### Difficulty-Richtwerte
+### Difficulty reference
 
-| Difficulty | Ø Versuche  | Ø Zeit (modernes Gerät) |
-|------------|-------------|-------------------------|
-| 3          | ~4 000      | < 0,1 s                 |
-| 4          | ~65 000     | ~0,5–1 s                |
-| 4.5        | ~185 000    | ~1–2 s                  |
-| 5          | ~1 000 000  | ~5–15 s                 |
+| Difficulty | Avg. attempts | Avg. time (modern device) |
+|------------|---------------|---------------------------|
+| 3          | ~4,000        | < 0.1 s                   |
+| 4          | ~65,000       | ~0.5–1 s                  |
+| 4.5        | ~185,000      | ~1–2 s                    |
+| 5          | ~1,000,000    | ~5–15 s                   |
 
-## Hinweise
+## Notes
 
-- **Keine DNS-Verifizierung** für Bots: Die Whitelist basiert ausschließlich
-  auf User-Agent bzw. URL-Muster (`bot_verification_level=1` der Plack-Middleware).
-- **IP-Auflösung** ist bewusst weggelassen.
-- **TLS**: In Produktion sollte das `Secure`-Flag im Cookie ergänzt werden
-  (`_get_cookie` bzw. `_serve_challenge` in `ProofOfWork.pm`).
+- **No DNS verification** for bots: the whitelist is based solely on
+  User-Agent or URL pattern (equivalent to `bot_verification_level=1`
+  in the Plack middleware).
+- **IP resolution** is intentionally omitted.
+- **TLS**: in production, add the `Secure` flag to the cookie
+  (in `_serve_challenge` in `ProofOfWork.pm`).
