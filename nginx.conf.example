@@ -1,0 +1,132 @@
+# =============================================================================
+# nginx.conf — Proof-of-Work bot protection via ngx_http_perl_module
+#
+# Prerequisites:
+#   nginx built with --with-http_perl_module
+#   Perl modules: Digest::SHA, MIME::Base64  (both are core)
+#
+# File layout (adjust paths to your setup):
+#   /etc/nginx/nginx.conf          ← this file (or include it)
+#   /etc/nginx/perl/ProofOfWork.pm ← the Perl handler
+#
+# -----------------------------------------------------------------------------
+# Why the two-location pattern?
+#
+# The nginx Perl module only supports *content handlers* — a `perl` directive
+# in a location block completely *replaces* the content phase.  It is therefore
+# impossible to combine `perl` and `proxy_pass` in the same location.
+#
+# Solution: the entry location `/` has no content of its own; it just uses
+# `try_files` to immediately hand off to the named internal location
+# `@pow_gate`.  `@pow_gate` is a pure Perl content handler that either:
+#
+#   a) serves the HTML challenge page (PoW required), or
+#   b) does $r->internal_redirect("@backend") to hand the request to the
+#      proxy location — also a named internal location so proxy_pass works.
+#
+# Named locations (@name) are internal-only and cannot be reached from the
+# outside, which is exactly what we want.
+# =============================================================================
+
+# Tell nginx where to find our Perl module
+perl_modules /etc/nginx/perl;
+perl_require  ProofOfWork.pm;
+
+# -----------------------------------------------------------------------------
+# Bot whitelist via nginx map
+#
+# Evaluated against $http_user_agent before the Perl handler runs.
+# '1' → bot is whitelisted, skip the PoW challenge entirely.
+# '0' → enforce the challenge (default for all other user agents).
+#
+# The map lives here in the nginx config — ProofOfWork.pm never needs to
+# maintain its own UA list.
+# -----------------------------------------------------------------------------
+map $http_user_agent $pow_skip {
+    default           0;
+
+    # Major search engine crawlers
+    ~*Googlebot       1;
+    ~*Applebot        1;
+    ~*bingbot         1;
+    ~*Yandex          1;
+    ~*DuckDuckBot     1;
+    ~*PetalBot        1;
+    ~*AhrefsBot       1;
+
+    # AI crawlers (comment out if you want them challenged)
+    ~*ClaudeBot       1;
+    ~*GPTBot          1;
+    ~*OAI-SearchBot   1;
+    ~*PerplexityBot   1;
+    ~*AmazonBot       1;
+
+    # Monitoring / health checks
+    ~*UptimeRobot     1;
+    ~*Pingdom         1;
+    ~*StatusCake      1;
+
+    # Add more patterns as needed:
+    # ~*MyInternalBot  1;
+}
+
+# -----------------------------------------------------------------------------
+# HTTP server block
+# -----------------------------------------------------------------------------
+server {
+    listen 80;
+    server_name example.com www.example.com;
+
+    # -------------------------------------------------------------------------
+    # 1.  Entry point — hand every request to the PoW gate immediately.
+    #     try_files with a dummy file ensures we always fall through to @pow_gate
+    #     without nginx trying to serve a file from disk.
+    # -------------------------------------------------------------------------
+    location / {
+        try_files /dev/null @pow_gate;
+    }
+
+    # -------------------------------------------------------------------------
+    # 2.  PoW gate — pure Perl content handler.
+    #
+    #     ProofOfWork::handler does one of two things:
+    #       • $pow_skip == '1'  → $r->internal_redirect('@backend')
+    #       • valid cookie      → $r->internal_redirect('@backend')
+    #       • otherwise         → serve the HTML challenge page, return OK
+    #
+    #     internal_redirect() triggers nginx to re-run location matching
+    #     for '@backend', which carries proxy_pass — the only place where
+    #     proxy_pass is allowed to coexist with other directives.
+    # -------------------------------------------------------------------------
+    location @pow_gate {
+        perl ProofOfWork::handler;
+    }
+
+    # -------------------------------------------------------------------------
+    # 3.  Backend — only reachable via internal redirect from @pow_gate.
+    # -------------------------------------------------------------------------
+    location @backend {
+        internal;
+        proxy_pass         http://127.0.0.1:8080;
+        proxy_set_header   Host              $host;
+        proxy_set_header   X-Real-IP         $remote_addr;
+        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto $scheme;
+    }
+
+    # -------------------------------------------------------------------------
+    # Static assets — bypass PoW, route directly to @backend.
+    # try_files with /dev/null ensures we always fall through to the named
+    # location without nginx attempting to serve a local file.
+    # -------------------------------------------------------------------------
+    location ~* \.(css|js|woff2?|ttf|eot|svg|png|jpg|jpeg|gif|ico|webp)$ {
+        try_files /dev/null @backend;
+    }
+
+    # Health-check endpoint: always accessible, no PoW
+    location = /health {
+        access_log off;
+        return 200 "ok\n";
+        add_header Content-Type text/plain;
+    }
+}
